@@ -25,6 +25,8 @@ rakazo-c* bridge on the VPS  --(raw table: only tcp/3128 to the Pi is allowed on
 | `vps/browser-proxy.pac` | VPS (via env var) | Routes `*.in`, `linkedin.com` and `licdn.com` (LinkedIn's CDN) to the Pi proxy. No `DIRECT` fallback, so it fails closed. |
 | `vps/make-pac-env-line.sh` | anywhere | Prints the `SANDBOX_COMPUTER_BROWSER_PROXY_PAC_URL=data:...` line. |
 | `vps/bot-tailnet-guard.sh` + `.service` | VPS | Bot bridges may reach the Pi proxy port and nothing else on the tailnet. |
+| `vps/check-computers.sh` | VPS | Read-only. Reports running bot computers on stale settings (no PAC, or not on a restricted bridge). |
+| `vps/reprovision-computers.sh` | VPS | Stops stale computers so Rakazo recreates them with current settings. Dry run unless `--yes`. |
 | `pi/tinyproxy.conf`, `pi/filter` | Pi | The proxy and its domain allow-list (must match the PAC). |
 | `pi/Dockerfile`, `pi/compose.yaml` | Pi | Runs it as an unprivileged uid, read-only, no capabilities. |
 | `pi/india-proxy-guard.sh` + `.service` | Pi | Stops the proxy's uid opening new connections to private, loopback or tailnet addresses. |
@@ -72,8 +74,8 @@ sudo systemctl daemon-reload && sudo systemctl enable --now bot-tailnet-guard.se
 ```
 
 Then add `SANDBOX_COMPUTER_EGRESS=restricted` and the line from `vps/make-pac-env-line.sh` to
-the Dokploy project's environment and redeploy. Computers provisioned earlier are replaced
-on their next start; home and saved browser profiles are kept.
+the Dokploy project's environment and redeploy. Computers that were already running keep their
+old settings until stopped: see [apply setting changes to running computers](#apply-setting-changes-to-existing-computers).
 
 ## Verify
 
@@ -85,6 +87,42 @@ on their next start; home and saved browser profiles are kept.
 * Bot network: run the reachability table above from a throwaway network created with
   `docker network create -o com.docker.network.bridge.name=rakazo-ctest rakazo-ctest`.
 
+## Apply setting changes to existing computers
+
+Rakazo applies computer settings only when it **creates** a computer. On the next use of an
+existing one it resumes it as it is, and replaces it only when a setting on a short check list
+differs (image, DNS, mounts, locale, the browser proxy PAC and a few more). The memory, swap and
+CPU limits are **not** on that list, so a stopped computer is restarted with the limits it was
+created with. This has bitten twice:
+
+- 2026-12-21: LinkedIn loaded from Finland in a computer started before the PAC and egress
+  settings changed. It was also still on the old open network, so it could reach the tailnet.
+- 2026-12-21: `RAKAZO_COMPUTER_MEMORY` was raised from `1g` to `2g` and redeployed, but the
+  existing computer was restarted with its old 1 GiB limit and the browser tab kept crashing
+  ("Aw, Snap", error code 9, a kernel OOM kill inside the container).
+
+After **any** change to `RAKAZO_COMPUTER_MEMORY`, `_SWAP` or `_CPUS`, `SANDBOX_COMPUTER_EGRESS` or
+`SANDBOX_COMPUTER_BROWSER_PROXY_PAC_URL`, after editing the PAC, and after every Rakazo upgrade:
+
+```bash
+sudo bash /usr/local/sbin/rakazo-india-egress/check-computers.sh          # read-only report
+sudo bash /usr/local/sbin/rakazo-india-egress/reprovision-computers.sh    # dry run
+sudo bash /usr/local/sbin/rakazo-india-egress/reprovision-computers.sh --yes
+```
+
+`check-computers.sh` looks at running **and stopped** computers and flags a wrong PAC, a network
+that is not a restricted `rakazo-c*` bridge (running ones only: a stopped computer has no
+network) and a memory or memory+swap limit that differs from the supervisor's settings.
+
+`reprovision-computers.sh` stops the stale computers gracefully and **removes** them (`docker rm`,
+never `-v`). Removing is what makes Rakazo build a new one with the current settings. It only
+touches containers named `rakazo-bot-*` and never the supervisor, the database, any volume or the
+per-bot networks; the home and saved browser profiles (logins, cookies) live in the `appdata`
+volume and are reused. It cuts off whatever the bot is doing in a running computer and closes its
+open tabs. Run `check-computers.sh` again once the bot has used its computer: it must say
+`stale: 0`. Install both scripts with
+`sudo install -d /usr/local/sbin/rakazo-india-egress && sudo install -m 755 vps/check-computers.sh vps/reprovision-computers.sh /usr/local/sbin/rakazo-india-egress/`.
+
 ## Add a domain
 
 Two edits, because the PAC decides routing and the Pi filter enforces it. They must list the
@@ -93,7 +131,8 @@ same domains. A site that is in the PAC but not in the filter gets a 403 from th
 1. `vps/browser-proxy.pac`: add `|| inDomain(host, "example.com")` to the condition (that
    matches the bare domain and all subdomains; use `dnsDomainIs` for a TLD such as `.in`).
    Regenerate the env line with `make-pac-env-line.sh`, replace the
-   `SANDBOX_COMPUTER_BROWSER_PROXY_PAC_URL` line in Dokploy, redeploy.
+   `SANDBOX_COMPUTER_BROWSER_PROXY_PAC_URL` line in Dokploy, redeploy, then
+   [apply it to running computers](#apply-setting-changes-to-existing-computers).
 2. `pi/filter`: add an anchored pattern such as `(^|\.)example\.com$`, copy it to
    `/srv/india-proxy/filter` and run `sudo docker compose restart tinyproxy` there.
 
