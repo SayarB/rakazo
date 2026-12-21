@@ -1,0 +1,13 @@
+[Unit]
+Description=Keep Rakazo bot computers off the tailnet except the India proxy on the Pi
+After=docker.service tailscaled.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/bot-tailnet-guard --apply
+ExecStop=/usr/local/sbin/bot-tailnet-guard --remove
+
+[Install]
+WantedBy=multi-user.target

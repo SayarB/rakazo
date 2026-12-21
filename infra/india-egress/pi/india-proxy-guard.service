@@ -1,0 +1,14 @@
+[Unit]
+Description=Block the India proxy uid from private, loopback and tailnet destinations
+Wants=network-pre.target
+After=network-pre.target
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/india-proxy-guard --apply
+ExecStop=/usr/local/sbin/india-proxy-guard --remove
+
+[Install]
+WantedBy=multi-user.target
