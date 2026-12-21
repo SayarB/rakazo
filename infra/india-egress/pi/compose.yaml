@@ -1,0 +1,22 @@
+name: india-proxy
+services:
+  tinyproxy:
+    build: .
+    image: india-proxy:local
+    # Host network so it can listen on the Pi's tailnet address. It still runs as an
+    # unprivileged uid, and india-proxy-guard.sh limits what that uid may connect to.
+    network_mode: host
+    restart: unless-stopped
+    user: "64128:64128"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    volumes:
+      - ./tinyproxy.conf:/etc/tinyproxy/tinyproxy.conf:ro
+      - ./filter:/etc/tinyproxy/filter:ro
+    # No mem_limit on purpose: the Pi boots with cgroup_disable=memory, so Docker would
+    # silently ignore it.
